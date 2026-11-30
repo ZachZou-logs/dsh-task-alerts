@@ -4,7 +4,23 @@
       config:
         # 少于这么多秒的回合不提醒（0 = 每轮都提醒）
         minSeconds: 8
-        # 通知横幅保留时长（秒）
-        lingerSeconds: 20
+        # 窗口内横幅的停留时长（秒）。桌面通知的停留由系统管理，不受此项影响
+        lingerSeconds: 60
         # 设为 true 时只提醒「等待你操作」，不提醒任务完成
         silentOnFinish: false
+        # 设为 true 时，你正盯着那个会话就不弹通知（默认关闭）
+        silentWhenFocused: false
+        # 通知语言：zh / en，或 auto 跟随界面语言
+        language: zh
+        # 等待超过这么多秒还没处理时，再提醒一次（0 = 不追加提醒）
+        remindAfterSeconds: 0
+        # 静音时段，本地时间 HH:MM-HH:MM；留空表示不启用
+        quietHours: ''
+        # 永不提醒的会话 id（或 id 前缀），留空表示不启用
+        mutedSessions: []
+        # 完成通知里是否带上本轮耗时
+        showDuration: true
+        # 桌面通知发不出去时，改在窗口内显示一条横幅
+        inAppFallback: true
+        # 提醒时播放提示音（不看你屏幕也能注意到）
+        sound: true

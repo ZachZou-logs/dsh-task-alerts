@@ -1,8 +1,15 @@
 {
   "name": "dsh-task-alerts",
-  "version": "0.1.0",
-  "description": "Desktop notifications for DeepSeek Harness when a long task finishes or waits for your input.",
-  "keywords": ["dsh", "deepseek-harness", "dsh-plugin", "notification", "desktop"],
+  "version": "0.1.1",
+  "description": "Desktop notifications, an in-app banner and a chime for DeepSeek Harness when a long task finishes, fails, or waits for your input \u2014 with duration, wait escalation, quiet hours and per-session muting.",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "notification",
+    "desktop"
+  ],
+  "author": "ZachZou-logs (https://github.com/ZachZou-logs)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ZachZou-logs/dsh-task-alerts.git"
@@ -20,7 +27,8 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
@@ -30,15 +38,30 @@
     "docs",
     "icon.svg",
     "README.md",
+    "README.en.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
     }
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check index.js && node --check client.js && node --test",
+    "verify:pack": "node scripts/verify-pack.mjs"
   }
 }

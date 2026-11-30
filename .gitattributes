@@ -1,0 +1,12 @@
+# Normalize text to LF in the repository regardless of the checkout platform.
+# This plugin is developed on Windows: without it, CRLF endings would reach the
+# committed YAML and JavaScript and make every diff of a one-line change noisy.
+* text=auto eol=lf
+
+*.svg text
+*.yml text
+*.md text
+
+# Windows script files keep CRLF so they stay runnable there.
+*.bat text eol=crlf
+*.cmd text eol=crlf

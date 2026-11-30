@@ -12,33 +12,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # The plugin is plain JavaScript, so the interesting axes are the Node
+        # version and — because it is developed on Windows — the host platform.
+        # Windows also proves the tooling needs no POSIX shell.
+        include:
+          - os: ubuntu-latest
+            node: 20
+          - os: ubuntu-latest
+            node: 22
+          - os: ubuntu-latest
+            node: 24
+          - os: windows-latest
+            node: 22
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
 
-      - name: Validate manifest
-        run: node -e "const m=require('./package.json');if(!m.dsh?.bundle?.patch)throw new Error('missing dsh.bundle.patch');if(!m.exports?.['./client'])throw new Error('missing ./client export');console.log('manifest ok', m.name, m.version)"
+      # `npm test` covers the manifest contract, config resolution, the Remote
+      # descriptor agreement between both halves, and the Client behaviour suite.
+      - name: Test
+        run: npm test
 
-      - name: Check JavaScript syntax
-        shell: bash
-        run: |
-          node --check index.js
-          node --check client.js
-
-      - name: Resolve config defaults
-        run: node -e "
-          const { resolveConfig, DEFAULTS } = await import('./index.js');
-          const empty = resolveConfig(undefined);
-          console.log('defaults', empty);
-          if (empty.minSeconds !== DEFAULTS.minSeconds) throw new Error('default mismatch');
-          const custom = resolveConfig({ minSeconds: 0, lingerSeconds: 5, silentOnFinish: true });
-          console.log('custom  ', custom);
-          if (custom.minSeconds !== 0 || custom.silentOnFinish !== true) throw new Error('custom config ignored');
-          const clamped = resolveConfig({ minSeconds: 99999 });
-          if (clamped.minSeconds !== 3600) throw new Error('clamp failed');
-          console.log('config ok');
-        "
+      # Runs the same way on every runner: the script reads `npm pack` through
+      # Node instead of redirecting shell output.
+      - name: Verify the packed file list
+        run: npm run verify:pack
