@@ -24,6 +24,19 @@
 - `lingerSeconds` 的语义收敛为**窗口内横幅的停留时长**，不再影响桌面通知（其停留由系统管理）。
 - 移除未使用的 `deferredAlerts` 队列、`flushDeferred` 重放函数，以及 `ensurePermission` 的 `onGranted` 与 `announce` 参数。
 
+### 工程
+
+- **修正 5 条与实现脱节的测试**。Windows 修复落地后测试没有同步，`npm test` 从远端拉下来就是 **5 红**（106 条中 101 通过），会让人误以为实现有回归。逐条对齐实现：
+
+  - `every alert reuses one fixed tag`：期望值从 `task-alerts:s1` 改为固定的 `task-alerts`。原断言仍在守护被修复掉的按会话 tag。
+  - `alerts on a pending request raised after the baseline`：同上，改为断言固定 tag。
+  - `an alert raised while permission is still default is sent, not queued`：旧用例断言「权限待询问时先不弹、授权后重放」，而排队重放已在 0.1.1 中删除。改为断言提醒**立即发送**，且不再同时弹一条应用内横幅。
+  - `startup names the services the shell actually provides` / `a shell with nothing available still reports rather than staying mute`：`note()` 改用 `console.log` 后，测试沙箱只把 `console.debug` 收进 `debugs`，启动行因此「看不见」。沙箱改为同时收集 `console.log` 与 `console.debug`。
+
+- 测试 106 条，全部通过。
+
+- **文档同步**。中文/英文 README 与 DETAIL 里「多会话各占一条通知位」「权限待询问时首条提醒暂存、授权后补发」两处说法已与实现相反，按实际行为改写（固定通知位、权限未定也直接发送）。
+
 ## 0.1.0
 
 首个版本。

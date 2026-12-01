@@ -12,7 +12,7 @@ When a long turn runs on while you step away, this plugin calls you back.
 | The agent stops for tool authorization | Needs approval |
 | The agent stops for plan review | Needs plan review |
 
-The body carries the session title, for example "Refactor login finished its turn". Clicking a notification opens and focuses that session. Parallel sessions each keep their own notification slot.
+The body carries the session title, for example "Refactor login finished its turn". Clicking a notification opens and focuses that session. Every alert reuses the same notification slot, so a new one replaces the previous one — that is what keeps delivery working on Windows, where a per-session tag exhausts the OS notification channels as sessions accumulate and later toasts are dropped silently.
 
 ## When it stays silent
 
@@ -61,7 +61,7 @@ The default is **Chinese**, independent of the DSH interface and the operating s
 
 ## Prerequisites
 
-Operating-system notification permission must be granted. On Windows, Focus Assist or a disabled DSH notification setting can swallow banners; on macOS, allow DSH under System Settings → Notifications. If permission is still pending, the first alert is held and replayed as soon as the browser grants it.
+Operating-system notification permission must be granted. On Windows, Focus Assist or a disabled DSH notification setting can swallow banners; on macOS, allow DSH under System Settings → Notifications. The plugin asks for permission at startup and again on your first click if the browser ignored the unprompted request; an alert raised while permission is still `default` is sent immediately rather than queued, so it is never held forever waiting for a grant that may never come.
 
 ## Known limitations
 

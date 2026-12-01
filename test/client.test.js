@@ -75,9 +75,13 @@ function harness(options = {}) {
     clearInterval: () => {},
     console: {
       warn: (...args) => console.warn(...args),
+      // Both levels land in `debugs`: the plugin writes routine startup lines
+      // through `note()`, which uses `console.log` on purpose (a browser hides
+      // Verbose by default, so a debug-level startup line is invisible and
+      // "not running" cannot be told apart from "running silently").
       debug: (...args) => debugs.push(args),
+      log: (...args) => debugs.push(args),
       error: (...args) => console.error(...args),
-      log: (...args) => console.log(...args),
     },
   }
   sandbox.Date = class extends Date { static now() { return now } }
@@ -157,7 +161,7 @@ function harness(options = {}) {
   }
   const warnings = []
   const errors = []
-  /** Routine startup lines written through console.debug / logger.info. */
+  /** Routine startup lines written through console.log / console.debug / logger.info. */
   const debugs = []
   const disposers = []
   const eventListeners = new Map()
@@ -501,9 +505,10 @@ test('alerts on a pending request raised after the baseline', async () => {
   h.publish([['s1', { running: true, pendingInteraction: { kind: 'approval', key: 'k1' } }]])
   assert.equal(h.notifications.length, 1)
   assert.equal(h.notifications[0].title, ZH.approval)
-  // The tag keys by session and stays STABLE: Electron on Windows drops a toast
-  // whose tag is brand new every time, so the timestamp form broke delivery.
-  assert.equal(h.notifications[0].tag, 'task-alerts:s1')
+  // One fixed tag for every alert: Windows opens a notification channel per
+  // new tag, so keying the tag by session exhausts the channels as sessions
+  // accumulate and later toasts are dropped by the OS without a trace.
+  assert.equal(h.notifications[0].tag, 'task-alerts')
 })
 
 test('a replacement request of the same kind alerts again', async () => {
@@ -1424,19 +1429,21 @@ test('repeated error events in one turn produce a single failure notification', 
   assert.match(String(h.notifications[0].body), /attempt 1 failed/)
 })
 
-test('an alert raised before permission is granted is replayed after the gesture', async () => {
+test('an alert raised while permission is still default is sent, not queued', async () => {
+  // Queuing the alert until permission settles needs someone to trigger the
+  // replay, but permission can stay 'default' forever (Chromium ignores a
+  // request without user activation). Those queued alerts then became payload
+  // that was never delivered — the plugin looked completely dead. Sending
+  // straight away leaves the outcome to the platform instead.
   const h = harness({ permission: 'default' })
   await settle()
   h.baseline()
   h.startTurn()
   h.advance(60_000)
   h.finishTurn()
-  assert.equal(h.notifications.length, 0, 'no desktop notification while permission is pending')
-  assert.ok(h.banner() !== undefined, 'the in-app banner still shows immediately')
-  h.gesture()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(h.notifications.length, 1, 'the desktop notification is replayed')
+  assert.equal(h.notifications.length, 1, 'the desktop notification is attempted immediately')
   assert.equal(h.notifications[0].title, ZH.done)
+  assert.equal(h.banner(), undefined, 'and no redundant in-app banner is raised alongside it')
 })
 
 test('disposing the plugin releases the single-instance claim', async () => {
@@ -1467,10 +1474,10 @@ test('a desktop notification avoids requireInteraction on Windows', async () => 
   assert.notEqual(h.notifications[0].requireInteraction, true, 'the flag must not be set')
 })
 
-test('every alert for a session reuses one stable tag', async () => {
-  // Electron on Windows only keeps the notification channel for a tag it has
-  // already seen; a per-alert timestamp made each toast look new and the OS
-  // dropped it. Reusing the session tag is what keeps delivery working.
+test('every alert reuses one fixed tag', async () => {
+  // Electron on Windows opens a notification channel per new tag and drops
+  // toasts once those channels run out. A tag carrying the session id grows
+  // with every session seen, so the fixed tag is what keeps delivery working.
   const h = harness()
   await settle()
   h.baseline()
@@ -1482,6 +1489,6 @@ test('every alert for a session reuses one stable tag', async () => {
   h.advance(60_000)
   h.finishTurn()
   assert.equal(h.notifications.length, 2)
-  assert.equal(h.notifications[0].tag, 'task-alerts:s1')
-  assert.equal(h.notifications[1].tag, 'task-alerts:s1', 'the tag must stay stable across alerts')
+  assert.equal(h.notifications[0].tag, 'task-alerts')
+  assert.equal(h.notifications[1].tag, 'task-alerts', 'the tag must stay fixed across alerts')
 })

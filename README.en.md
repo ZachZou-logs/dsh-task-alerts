@@ -28,7 +28,7 @@ Every part of the plugin uses only standard window APIs (`Notification`, `setTim
 | A tool call needs approval | Needs approval |
 | A plan needs review | Needs plan review |
 
-The body carries the session title, for example "Refactor the login module — finished this turn"; when no title is available it falls back to the first 8 characters of the session ID. Clicking the notification opens that session and brings the window forward. Parallel sessions keep their own notification slot instead of replacing each other.
+The body carries the session title, for example "Refactor the login module — finished this turn"; when no title is available it falls back to the first 8 characters of the session ID. Clicking the notification opens that session and brings the window forward. Every alert reuses the same notification slot, so a new one replaces the previous one — the prerequisite for reliable delivery on Windows, where a per-session tag exhausts the OS notification channels as sessions accumulate.
 
 ## When it stays silent
 
@@ -96,6 +96,7 @@ OS notification permission must be granted. On Windows, Focus Assist or a disabl
 ## Known limitations
 
 - **No notification when the DSH window is fully closed** — the window process is the sender. Minimized or covered windows work fine.
+- **Only the newest alert stays in the notification center** — every alert reuses the same notification slot (see "When it notifies"). When several turns end close together, the center shows the last one; each alert still surfaces on screen the moment it is raised.
 - No visual settings form; change thresholds in `cordis.patch.yml`.
 
 ## Development
