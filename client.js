@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
      * This build's version, repeated here so a running page can say which one
      * it loaded. A test keeps it in step with package.json.
      */
-    const VERSION = '0.1.1'
+    const VERSION = '0.1.2'
 
     /** Language used when the Host names none; mirrors the Host default. */
     const DEFAULT_LANGUAGE = 'zh'
@@ -42,44 +42,42 @@ window.__ModuleLoader__.load({
     /** Copy for the two shipped languages; the shared locale service resolves it. */
     const messages = {
       zh: {
-        done: '任务完成',
-        failed: '任务失败',
-        question: '等待你的回答',
-        approval: '需要你的授权',
-        plan: '等待方案确认',
-        other: '需要你处理',
-        stillWaiting: '还在等你处理',
-        bodyDone: '{title} 已完成这一轮',
-        bodyDoneTook: '{title} 已完成这一轮，用时 {duration}',
-        bodyWaiting: '{title} 正在等你确认',
-        bodyWaitingSince: '{title} 还在等你确认，已等待 {duration}',
-        bodyFailed: '{title} 执行失败：{reason}',
+        done: '✅ 任务完成',
+        failed: '❌ 任务失败',
+        question: '❓ 等待你的回答',
+        approval: '🔐 需要你的授权',
+        plan: '📋 等待方案确认',
+        other: '⏳ 需要你处理',
+        stillWaiting: '⏳ 还在等你处理',
+        bodyDone: '任务：{title}\n用时：{duration}',
+        bodyDoneNoTime: '任务：{title}',
+        bodyWaiting: '任务：{title}\n状态：等待你确认',
+        bodyWaitingSince: '任务：{title}\n状态：等待你确认，已等待 {duration}',
+        bodyFailed: '任务：{title}\n原因：{reason}',
         unknownTitle: '会话 {id}',
         durationSeconds: '{n} 秒',
         durationMinutes: '{n} 分 {s} 秒',
         durationHours: '{h} 小时 {m} 分',
         inAppHeading: '任务提醒',
-        inAppHint: '点击打开会话；系统通知可能被系统设置或专注模式拦下了',
       },
       en: {
-        done: 'Task finished',
-        failed: 'Task failed',
-        question: 'Question for you',
-        approval: 'Needs approval',
-        plan: 'Needs plan review',
-        other: 'Needs your input',
-        stillWaiting: 'Still waiting for you',
-        bodyDone: '{title} finished',
-        bodyDoneTook: '{title} finished in {duration}',
-        bodyWaiting: '{title} is waiting for you',
-        bodyWaitingSince: '{title} is still waiting ({duration})',
-        bodyFailed: '{title} failed: {reason}',
+        done: '✅ Task finished',
+        failed: '❌ Task failed',
+        question: '❓ Question for you',
+        approval: '🔐 Needs approval',
+        plan: '📋 Needs plan review',
+        other: '⏳ Needs your input',
+        stillWaiting: '⏳ Still waiting for you',
+        bodyDone: 'Task: {title}\nTook: {duration}',
+        bodyDoneNoTime: 'Task: {title}',
+        bodyWaiting: 'Task: {title}\nStatus: waiting for you',
+        bodyWaitingSince: 'Task: {title}\nStatus: waiting for you ({duration})',
+        bodyFailed: 'Task: {title}\nReason: {reason}',
         unknownTitle: 'Session {id}',
         durationSeconds: '{n}s',
         durationMinutes: '{n}m {s}s',
         durationHours: '{h}h {m}m',
         inAppHeading: 'Task alert',
-        inAppHint: 'Click to open the session; the system may have suppressed its own banner',
       },
     }
 
@@ -111,6 +109,13 @@ window.__ModuleLoader__.load({
      * interaction can trail the `running: false` event by a frame or two.
      */
     const HANDOFF_GRACE_MS = 400
+    /**
+     * Timers that retire a raised toast after it has lingered.
+     *
+     * Factory-scoped because `notify` schedules them but the install disposer
+     * must be able to cancel whatever is still pending on reload.
+     */
+    const deliveryWatches = new Set()
 
     /**
      * Clamp one line of text to a readable length.
@@ -188,7 +193,9 @@ window.__ModuleLoader__.load({
           if (typeof settled?.then === 'function') {
             void settled.then((result) => {
               if (result !== 'granted') {
-                report(ctx, `desktop notification permission settled as "${String(result)}"; only the in-app banner will show`)
+                report(ctx, `desktop notification permission settled as "${String(result)}"; `
+                  + 'alerts will appear as an in-app banner instead — '
+                  + 'allow notifications for this app in the system settings to get desktop toasts')
               }
             }, () => {})
           }
@@ -444,6 +451,43 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Whether this page is hidden, so Chromium may throttle its timers.
+     *
+     * A hidden page has its sub-minute timers clamped, which turns a short
+     * delay into a minute-long one. Code paths that only need a brief
+     * synchronous decision must not depend on a timer while this is true.
+     * @returns whether the document is hidden.
+     */
+    function documentHidden() {
+      try {
+        if (typeof document === 'undefined') return false
+        return document.visibilityState === 'hidden' || document.hidden === true
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * Whether the DSH window is the application the user is looking at.
+     *
+     * This matters because macOS does not raise a banner for a notification
+     * posted by the frontmost application: it files it silently into
+     * Notification Center. A desktop toast is therefore the wrong channel while
+     * the user is already in DSH — it is invisible by design — and the in-app
+     * banner is the one that actually appears. Away from DSH the toast is
+     * exactly right, which is the case this plugin exists for.
+     * @returns whether DSH currently owns the foreground.
+     */
+    function inForeground() {
+      try {
+        if (typeof document === 'undefined') return false
+        return document.visibilityState === 'visible' && document.hasFocus()
+      } catch {
+        return false
+      }
+    }
+
+    /**
      * Whether the user is already looking at this session, so a toast would be noise.
      * @param ctx - Client plugin context.
      * @param sessionId - session the alert is about.
@@ -487,28 +531,43 @@ window.__ModuleLoader__.load({
      * @param sessionId - session the alert is about.
      * @param heading - short title line.
      * @param body - one-line detail.
+     * @param onDropped - called when the platform never showed the toast.
      * @returns the live notification, or undefined when it could not be raised.
      */
-    function notify(ctx, sessionId, heading, body) {
+    function notify(ctx, sessionId, heading, body, lingerMs) {
       try {
         if (typeof Notification === 'undefined') return undefined
+        // Only an explicit refusal stops the attempt. Anything else is tried,
+        // because the page-side permission value does not describe whether macOS
+        // will actually show the toast.
         if (Notification.permission === 'denied') return undefined
         const note = new Notification(heading, {
           body,
           silent: false,
-          // 固定 tag，不要拼上会话 id。
-          // Windows 为每个新 tag 建立一条通知通道；按会话生成 tag 会让通道
-          // 数量随会话增长而耗尽，之后的通知会被系统静默丢弃。
+          // One fixed tag. Windows opens a notification channel per new tag and
+          // silently drops toasts once those channels run out, so tagging per
+          // session eventually breaks delivery there.
           tag: 'task-alerts',
         })
         note.onclick = () => {
           openSession(ctx, sessionId)
           try { note.close() } catch { /* already closed */ }
         }
-        // 不在定时器里 close()。通知共享同一个 tag，而旧通知的关闭定时器
-        // 一旦在新通知创建后才触发，就会把新通知一并关掉——两次任务结束
-        // 挨得很近时，后一条提醒会被静默吞掉。把生命周期交给系统：屏幕上
-        // 的横幅由系统收回，记录留在通知中心直到用户处理。
+        // Retire the toast after the configured linger, as v0.1.0 did.
+        //
+        // This is deliberately a TIMER, not a close-before-the-next-alert.
+        // v0.1.1 removed the timer because a late-firing one could close a
+        // newer toast; the fix is to close only the notification this call
+        // created (captured here) and to leave a later alert's toast alone.
+        //
+        // Leaving a toast in Notification Center is what made macOS show this
+        // plugin's alerts exactly once: every later alert sharing the tag is a
+        // replacement, and a replacement raises no banner.
+        const timer = setTimeout(() => {
+          deliveryWatches.delete(timer)
+          try { note.close() } catch { /* already closed */ }
+        }, lingerMs)
+        deliveryWatches.add(timer)
         return note
       } catch {
         // 通知是可选通道：构造失败时由调用方回退到应用内横幅。
@@ -528,14 +587,16 @@ window.__ModuleLoader__.load({
      * @param heading - short title line.
      * @param body - one-line detail.
      */
-    function notifyInApp(ctx, announce, sessionId, heading, body, hint, holdMs) {
+    function notifyInApp(ctx, announce, sessionId, heading, body, holdMs, kind) {
       if (announce === undefined) return
       try {
         announce({
           heading,
           body,
-          hint,
           holdMs,
+          // Carried so the banner can colour itself by alert kind; a completed
+          // task and a failure must not look identical.
+          kind,
           open: () => { openSession(ctx, sessionId) },
         })
       } catch {
@@ -704,33 +765,81 @@ window.__ModuleLoader__.load({
         () => null,
       )
 
+      /**
+       * Accent colour for one alert kind.
+       *
+       * Every alert used to share the warning colour, so a completed task and a
+       * failed one looked identical at a glance. These come from the host theme,
+       * so both light and dark themes stay correct without hard-coded values.
+       * @param kind - which accent to use.
+       * @returns a CSS colour value.
+       */
+      const accentOf = (kind) => {
+        if (kind === 'failed') return 'var(--dsw-alias-state-error-primary)'
+        if (kind === 'done') return 'var(--dsw-alias-state-success-primary)'
+        return 'var(--dsw-alias-state-warn-primary)'
+      }
+
       /** The overlay entry's component. */
       const Banner = () => {
         const notice = useBanner()
         if (notice === null) return null
+        const accent = accentOf(notice.kind)
         const style = {
           position: 'fixed',
-          top: '40px',
+          // Upper-middle of the window rather than pinned to the very top: the
+          // header area holds the window controls and tab strip, and a card
+          // there crowded them. 26vh sits below that chrome while staying in the
+          // upper half, which is where the eye lands on arrival.
+          top: '26vh',
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 1100,
-          maxWidth: 'min(640px, calc(100vw - 48px))',
+          // A fixed width rather than a `maxWidth`: with only a ceiling the card
+          // shrank around short copy, so every alert had a different width and
+          // the narrow ones read as cramped. This keeps one shape, and still
+          // yields to a small window.
+          //
+          // 480px is the width a macOS notification banner uses, so the card
+          // reads at the size the rest of the system's alerts do.
+          width: 'min(420px, calc(100vw - 48px))',
           display: 'flex',
           flexDirection: 'column',
-          gap: '2px',
+          gap: '6px',
+          // macOS notification content inset, so the text sits where the user
+          // expects it in this size of card.
           padding: '12px 16px',
-          borderRadius: 'var(--dsw-radius-lg)',
-          background: 'var(--dsw-alias-bg-overlay)',
+          // 14px matches the Big Sur+ notification corner radius.
+          borderRadius: '14px',
+          // `bg-layer-2` is the surface the app's own cards use (white in the
+          // light theme, rgb(44,44,46) in the dark one). `bg-overlay` is a
+          // dimming scrim, which is why the banner used to read as a grey slab
+          // that did not belong to the page.
+          background: 'var(--dsw-alias-bg-layer-2)',
           color: 'var(--dsw-alias-label-primary)',
-          border: '1px solid var(--dsw-alias-border-l1)',
-          boxShadow: 'var(--dsw-shadow-lv3)',
+          border: '1px solid var(--dsw-alias-border-l2)',
+          // The theme exports no shadow token, so the elevation is composed
+          // from the app's own mask colour; a hard-coded rgba would look wrong
+          // in the dark theme.
+          boxShadow: '0 8px 24px var(--dsw-alias-bg-mask-2), 0 2px 6px var(--dsw-alias-bg-mask-2)',
           fontSize: '14px',
-          lineHeight: '22px',
+          lineHeight: '20px',
           // The overlay layer is click-through, so this entry opts back in:
           // the banner is the one thing here the user is meant to act on.
           pointerEvents: 'auto',
           cursor: 'pointer',
+          // Entrance reads as "something arrived" instead of a hard cut.
+          animation: 'dsh-task-alerts-in 160ms ease-out',
         }
+        const headingStyle = {
+          color: accent,
+          fontWeight: '600',
+          fontSize: '14px',
+          lineHeight: '20px',
+        }
+        // The body's newlines split "task" from its duration or reason; without
+        // `pre-line` the two lines collapse into one run of text.
+        const bodyStyle = { whiteSpace: 'pre-line', lineHeight: '21px' }
         return h('div', {
           role: 'alert',
           style,
@@ -742,11 +851,11 @@ window.__ModuleLoader__.load({
             }
           },
         },
-        h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)' } }, notice.heading),
-        h('span', null, notice.body),
-        notice.hint === undefined
-          ? null
-          : h('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, notice.hint),
+        // The keyframes are emitted as a sibling style element so unmounting the
+        // banner removes them with it; a stylesheet side effect would outlive it.
+        h('style', null, '@keyframes dsh-task-alerts-in{from{opacity:0;transform:translateX(-50%) translateY(-6px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}'),
+        h('div', { style: headingStyle }, notice.heading),
+        h('div', { style: bodyStyle }, notice.body),
         )
       }
 
@@ -935,18 +1044,50 @@ window.__ModuleLoader__.load({
         // 直接发送，不要排队等待权限就绪。
         // 排队方案需要有人触发重放才能发出，而权限可能永远停在 `default`，
         // 排队的通知就成了永远不会兑现的负载。
-        const note = quiet
+        //
+        // Which channel to use depends on where the user is looking, because the
+        // two platforms disagree about foreground notifications:
+        //
+        // - macOS never raises a banner for a notification posted by the
+        //   frontmost application; it files it silently into Notification
+        //   Center. While the user is in DSH the toast is invisible BY DESIGN,
+        //   so the in-app banner is the only channel that can be seen.
+        // - Away from DSH the toast is exactly right, and the banner could not
+        //   be seen anyway.
+        //
+        // Neither the `show` event nor the permission value can tell these
+        // apart: Electron reports `show` as soon as the toast is handed over,
+        // and DSH answers every permission check with `true`. Foreground state
+        // is the honest signal, so it picks the channel.
+        // One rule for every platform, so the feature behaves the same wherever
+        // DSH runs:
+        //
+        //   user looking at DSH  -> in-app banner
+        //   DSH in the background -> desktop notification
+        //   quiet hours           -> banner only
+        //
+        // The foreground split is not a preference. macOS will not raise a
+        // banner for a notification posted by the frontmost application; it
+        // files it into Notification Center where the user never sees it. The
+        // banner is the only channel that can be seen at that moment. In the
+        // background the banner cannot be seen, so the toast takes over.
+        //
+        // Windows tolerates a foreground toast, but the platforms are kept
+        // identical on purpose: one behaviour to reason about, one behaviour to
+        // test, and no surprise when the same plugin runs on the other platform.
+        const wantsBannerOnly = quiet || inForeground()
+        const note = wantsBannerOnly
           ? undefined
-          : notify(ctx, sessionId, heading, body)
-        // The banner is a FALLBACK: it appears only when the desktop
-        // notification could not be raised at all. Raising both would show two
-        // popups for one event, which is noise rather than redundancy. The
-        // channel that covers an unnoticeable desktop drop is the sound below,
-        // because a dropped banner cannot be detected from this page.
-        if (note === undefined && settings.inAppFallback) {
+          : notify(ctx, sessionId, heading, body, settings.lingerSeconds * 1000)
+        // No toast is on screen, so the banner is the only channel left. It is
+        // raised when the foreground/quiet rule skipped the toast by design —
+        // otherwise `inAppFallback: false` would leave such an alert with nothing
+        // but the chime. When the toast was actually attempted and failed,
+        // `inAppFallback` still decides, so a user who turned the banner off
+        // keeps it off.
+        if (note === undefined && (wantsBannerOnly || settings.inAppFallback)) {
           notifyInApp(
-            ctx, announce, sessionId, heading, body, text('inAppHint'),
-            settings.lingerSeconds * 1000,
+            ctx, announce, sessionId, heading, body, settings.lingerSeconds * 1000, kind,
           )
         }
         // The sound carries the information when neither visual channel is
@@ -992,8 +1133,8 @@ window.__ModuleLoader__.load({
         const title = readTitle(sessionId)
         const took = started === undefined ? '' : formatDuration(Date.now() - started, text)
         const body = settings.showDuration && took !== ''
-          ? text('bodyDoneTook', { title, duration: took })
-          : text('bodyDone', { title })
+          ? text('bodyDone', { title, duration: took })
+          : text('bodyDoneNoTime', { title })
         raise(sessionId, text('done'), body, 'done')
       }
 
@@ -1051,7 +1192,20 @@ window.__ModuleLoader__.load({
         const claims = pendingClaims.get(sessionId) ?? new Map()
         claims.set(ended, claim)
         pendingClaims.set(sessionId, claims)
-        claim.timer = setTimeout(() => {
+        // The grace window exists only to let a hand-off in the SAME beat claim
+        // the turn before it is reported as finished. It is a timing nicety, not
+        // a correctness requirement — `announceDone` re-checks the live snapshot
+        // itself before alerting.
+        //
+        // It must not be a plain timer on a hidden page. Chromium clamps timers
+        // on hidden pages, so a 400ms delay can fire up to a minute late or be
+        // dropped outright when the session state changes underneath it. That
+        // made every alert vanish exactly when the user had switched away — the
+        // one case this plugin exists for.
+        //
+        // So a hidden page decides immediately; only a visible page (where
+        // timers are not throttled) waits out the grace window.
+        const settle = () => {
           const live = pendingClaims.get(sessionId)
           if (live === undefined || live.get(ended) !== claim) return
           live.delete(ended)
@@ -1059,8 +1213,13 @@ window.__ModuleLoader__.load({
           // A pending interaction may have arrived after the grace window
           // began; the snapshot check in announceDone is the final arbiter.
           if (!claim.cancelled) announceDone(sessionId, claim.turn, claim.started)
-        }, HANDOFF_GRACE_MS)
-        timers.add(claim.timer)
+        }
+        if (documentHidden()) {
+          settle()
+        } else {
+          claim.timer = setTimeout(settle, HANDOFF_GRACE_MS)
+          timers.add(claim.timer)
+        }
       }
 
       const stop = ctx.uiSession.sessionStatus.subscribe(() => {
@@ -1226,6 +1385,10 @@ window.__ModuleLoader__.load({
         clearInterval(tick)
         for (const timer of timers) clearTimeout(timer)
         timers.clear()
+        // A pending delivery watch would otherwise outlive the plugin and raise
+        // a banner for a session this instance no longer knows about.
+        for (const timer of deliveryWatches) clearTimeout(timer)
+        deliveryWatches.clear()
         pendingClaims.clear()
         waitingSince.clear()
         reminded.clear()

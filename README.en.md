@@ -22,13 +22,36 @@ Every part of the plugin uses only standard window APIs (`Notification`, `setTim
 
 | Moment | Title |
 | --- | --- |
-| A turn finishes | Task finished |
-| A turn fails | Task failed (the body carries the reason) |
-| The agent asks you a question | Question for you |
-| A tool call needs approval | Needs approval |
-| A plan needs review | Needs plan review |
+| A turn finishes | ✅ Task finished |
+| A turn fails | ❌ Task failed |
+| The agent asks you a question | ❓ Question for you |
+| A tool call needs approval | 🔐 Needs approval |
+| A plan needs review | 📋 Needs plan review |
+| Anything else needing you | ⏳ Needs your input |
 
-The body carries the session title, for example "Refactor the login module — finished this turn"; when no title is available it falls back to the first 8 characters of the session ID. Clicking the notification opens that session and brings the window forward. Every alert reuses the same notification slot, so a new one replaces the previous one — the prerequisite for reliable delivery on Windows, where a per-session tag exhausts the OS notification channels as sessions accumulate.
+The body uses two lines: the session title, then the detail for this alert.
+
+```
+✅ Task finished
+Task: Refactor the login module
+Took: 12m 34s
+```
+
+A failure swaps the second line for the reason, a wait swaps it for its state. When no title is available it falls back to the first 8 characters of the session ID. Clicking the notification or banner opens that session.
+
+The emoji are ordinary text characters, so Windows and macOS render them identically — unlike the notification icon, which each platform controls itself.
+
+## Where the alert appears
+
+| Your state | Form |
+| --- | --- |
+| Looking at DSH | In-app banner (upper middle) |
+| DSH in the background, minimised or covered | System notification |
+| Quiet hours | In-app banner only |
+
+This rule is **identical** on Windows and macOS. The foreground prefers the banner because macOS will not show a banner for a notification posted by the frontmost application — it files it silently into Notification Center, leaving the banner as the only visible channel. In the background it is the other way round: the banner cannot be seen and the system notification can.
+
+The banner is tinted by kind: green for a finished turn, red for a failure, amber for waits and approvals.
 
 ## When it stays silent
 
@@ -96,7 +119,9 @@ OS notification permission must be granted. On Windows, Focus Assist or a disabl
 ## Known limitations
 
 - **No notification when the DSH window is fully closed** — the window process is the sender. Minimized or covered windows work fine.
-- **Only the newest alert stays in the notification center** — every alert reuses the same notification slot (see "When it notifies"). When several turns end close together, the center shows the last one; each alert still surfaces on screen the moment it is raised.
+- **On macOS a minimized window may delay the alert** — a hidden page has its timers throttled. The main path avoids this (a hidden page decides immediately), but a few seconds of delay remains possible in edge cases.
+- **Only the newest alert stays in the notification center** — every alert reuses the same notification slot. When several turns end close together, the center shows the last one; each alert still surfaces on screen the moment it is raised.
+- **The system notification icon cannot be customised** — macOS forces the application's own icon, which no web API can override. The emoji in the title is the cross-platform answer.
 - No visual settings form; change thresholds in `cordis.patch.yml`.
 
 ## Development

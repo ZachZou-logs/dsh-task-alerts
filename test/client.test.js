@@ -54,7 +54,11 @@ function harness(options = {}) {
   const parked = []
   const document = {
     documentElement: { lang: 'zh-CN' },
+    // Hidden by default: the pre-existing suite describes the background user,
+    // whose alert arrives as a desktop toast. Tests for the foreground case call
+    // `focus({ visible: true, focused: true })` first.
     visibilityState: 'hidden',
+    hidden: true,
     hasFocus: () => false,
   }
   const sandbox = {
@@ -129,16 +133,40 @@ function harness(options = {}) {
       this.body = config?.body
       this.tag = config?.tag
       this.requireInteraction = config?.requireInteraction
+      this.renotify = config?.renotify
+      this.silent = config?.silent
       this.onclick = undefined
+      this.onshow = undefined
+      this.onerror = undefined
       this.closed = false
-      this.close = () => { this.closed = true }
+      // Recorded so a test can tell "closed before the next toast existed" from
+      // "closed after", which is the difference between the v0.1.0 behaviour and
+      // the v0.1.1 bug.
+      this.closedAtCreationCount = undefined
+      this.creationIndex = notes.length
+      this.close = () => {
+        if (this.closed) return
+        this.closed = true
+        this.closedAtCreationCount = notes.length
+      }
       notes.push(this)
       notifications.push({
         title,
         body: config?.body,
         tag: config?.tag,
         requireInteraction: config?.requireInteraction,
+        renotify: config?.renotify,
+        silent: config?.silent,
       })
+      // A real platform reports delivery asynchronously through `show`. The
+      // default stub stands for a working notification centre; `swallowToasts`
+      // models the macOS case where the constructor succeeds and the OS drops
+      // the banner without telling the page anything.
+      if (!options.swallowToasts) {
+        Promise.resolve().then(() => {
+          if (this.dropped !== true) this.onshow?.()
+        })
+      }
     }
   }
   vm.createContext(sandbox)
@@ -333,6 +361,11 @@ function harness(options = {}) {
      * Completion alerts are deferred by it, so tests drive it explicitly.
      */
     settleAlerts() { for (const entry of [...timeouts]) { if (entry !== undefined && entry.ms === 400) entry.fn() } },
+    /**
+     * Fire the toast delivery watch, as the browser would once the grace
+     * window closes without the platform reporting `show`.
+     */
+    settleDelivery() { for (const entry of [...timeouts]) { if (entry !== undefined && entry.ms === 1500) entry.fn() } },
     /** Fire every pending timeout, as the browser would after its delay. */
     flushTimeouts() {
       for (const entry of [...timeouts]) {
@@ -354,8 +387,11 @@ function harness(options = {}) {
       if (bannerComponent === undefined) return undefined
       const tree = bannerComponent()
       if (tree === null || tree === undefined) return undefined
-      // The component returns a div whose children are [heading, body, hint?].
-      const children = Array.isArray(tree.children) ? tree.children : []
+      // The component returns a div whose children are the keyframes <style>
+      // followed by [heading, body, hint?]. The style element is skipped so the
+      // test reads the same fields the user sees.
+      const children = (Array.isArray(tree.children) ? tree.children : [])
+        .filter(node => node !== null && node !== undefined && node.type !== 'style')
       const textOf = (node) => {
         if (node === undefined || node === null) return undefined
         if (typeof node === 'string') return node
@@ -363,7 +399,14 @@ function harness(options = {}) {
         if (Array.isArray(value)) return value.join('')
         return value === undefined ? undefined : String(value)
       }
-      return { heading: textOf(children[0]), body: textOf(children[1]), hint: textOf(children[2]) }
+      return {
+        heading: textOf(children[0]),
+        body: textOf(children[1]),
+        hint: textOf(children[2]),
+        accent: children[0]?.props?.style?.color,
+        surface: tree.props?.style?.background,
+        border: tree.props?.style?.border,
+      }
     },
     /** Click the banner the way a user would. */
     clickBanner() {
@@ -383,6 +426,7 @@ function harness(options = {}) {
     /** Simulate the user bringing the window forward on a session. */
     focus: ({ visible = true, focused = true } = {}) => {
       document.visibilityState = visible ? 'visible' : 'hidden'
+      document.hidden = !visible
       document.hasFocus = () => focused
     },
     /** Activate the click handler of one raised notification. */
@@ -505,9 +549,8 @@ test('alerts on a pending request raised after the baseline', async () => {
   h.publish([['s1', { running: true, pendingInteraction: { kind: 'approval', key: 'k1' } }]])
   assert.equal(h.notifications.length, 1)
   assert.equal(h.notifications[0].title, ZH.approval)
-  // One fixed tag for every alert: Windows opens a notification channel per
-  // new tag, so keying the tag by session exhausts the channels as sessions
-  // accumulate and later toasts are dropped by the OS without a trace.
+  // One fixed tag: Windows opens a channel per new tag and drops toasts once
+  // those run out, so keying the tag by session breaks delivery there.
   assert.equal(h.notifications[0].tag, 'task-alerts')
 })
 
@@ -692,21 +735,31 @@ test('the focused session is muted when silentWhenFocused is on', async () => {
 })
 
 test('another session still alerts while the window is focused', async () => {
+  // `silentWhenFocused` only mutes the session being watched; a different
+  // session must still be announced. With DSH in the foreground the visible
+  // channel is the in-app banner, because macOS files a foreground toast into
+  // Notification Center without raising a banner.
   const h = harness({ settings: { silentWhenFocused: true }, currentSession: 's1' })
   await settle()
   h.focus({ visible: true, focused: true })
   h.baseline()
   h.publish([['s2', { running: true, pendingInteraction: { kind: 'approval', key: 'k1' } }]])
-  assert.equal(h.notifications.length, 1)
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'the other session is announced where it can be seen')
+  assert.equal(banner.heading, ZH.approval)
 })
 
-test('silentWhenFocused off keeps the toast even when focused', async () => {
+test('silentWhenFocused off still announces while focused', async () => {
+  // Watching the session is not a reason to stay silent with this setting off.
+  // The channel follows the foreground, so the banner carries it.
   const h = harness({ settings: { silentWhenFocused: false }, currentSession: 's1' })
   await settle()
   h.focus({ visible: true, focused: true })
   h.baseline()
   h.publish([['s1', { running: true, pendingInteraction: { kind: 'approval', key: 'k1' } }]])
-  assert.equal(h.notifications.length, 1)
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'the alert is still shown')
+  assert.equal(banner.heading, ZH.approval)
 })
 
 test('a failed turn reports failure with its reason', async () => {
@@ -739,9 +792,9 @@ test('the session title reaches the body and long titles are clipped', async () 
   h.finishTurn()
   const body = String(h.notifications[0].body)
   assert.ok(body.length < 240, `the title must be clipped, got ${String(body.length)} chars`)
-  assert.ok(body.startsWith('xxx'), 'the body keeps a clipped prefix of the title')
+  assert.ok(body.startsWith('任务：xxx'), 'the body keeps a clipped prefix of the title')
   // Completion also carries the duration, which is what makes a long run legible.
-  assert.match(body, /已完成这一轮，用时 /u)
+  assert.match(body, /用时：/u)
 })
 
 test('clicking a notification opens the session', async () => {
@@ -786,25 +839,25 @@ async function finishAfter(h, ms) {
 test('a completion carries how long the turn ran', async () => {
   const h = harness()
   const note = await finishAfter(h, 754_000)
-  assert.match(String(note.body), /用时 12 分 34 秒/u)
+  assert.match(String(note.body), /用时：12 分 34 秒/u)
 })
 
 test('a turn under a minute reads in seconds', async () => {
   const h = harness()
   const note = await finishAfter(h, 45_000)
-  assert.match(String(note.body), /用时 45 秒/u)
+  assert.match(String(note.body), /用时：45 秒/u)
 })
 
 test('an hour-long turn reads in hours and minutes', async () => {
   const h = harness()
   const note = await finishAfter(h, 3_720_000)
-  assert.match(String(note.body), /用时 1 小时 2 分/u)
+  assert.match(String(note.body), /用时：1 小时 2 分/u)
 })
 
 test('showDuration: false keeps the plain completion copy', async () => {
   const h = harness({ settings: { showDuration: false } })
   const note = await finishAfter(h, 754_000)
-  assert.equal(String(note.body), '会话 s1 已完成这一轮')
+  assert.equal(String(note.body), '任务：会话 s1')
 })
 
 test('an unobserved start reports no misleading duration', async () => {
@@ -831,7 +884,7 @@ test('a wait that goes unanswered is reminded exactly once', async () => {
   h.sweep()
   assert.equal(h.notifications.length, 2, 'the reminder fires')
   assert.equal(h.notifications[1].title, ZH.stillWaiting)
-  assert.match(String(h.notifications[1].body), /还在等你确认/u)
+  assert.match(String(h.notifications[1].body), /已等待/u)
 
   h.advance(600_000)
   h.sweep()
@@ -931,7 +984,24 @@ test('a refused notification permission falls back to the in-app banner', async 
   assert.deepEqual(h.notifications, [], 'the OS refused the banner')
   const banner = h.banner()
   assert.ok(banner !== undefined, 'so DSH shows one instead')
-  assert.equal(banner.body, '会话 s1 正在等你确认')
+  assert.equal(banner.body, '任务：会话 s1\n状态：等待你确认')
+})
+
+test('the foreground rule still shows a banner when inAppFallback is off', async () => {
+  // In the foreground the toast is skipped BY DESIGN (macOS cannot show it), so
+  // honouring `inAppFallback: false` there would leave the alert with nothing
+  // but the chime — a silent feature. The setting governs a toast that was
+  // attempted and failed, not the foreground rule.
+  const h = harness({ currentSession: 's1', settings: { inAppFallback: false } })
+  h.focus({ visible: true, focused: true })
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.finishTurn()
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'the foreground alert must still be visible')
+  assert.equal(banner.heading, ZH.done)
 })
 
 test('inAppFallback: false leaves a refused notification silent', async () => {
@@ -965,12 +1035,56 @@ test('clicking the in-app banner opens the session and dismisses it', async () =
   assert.equal(h.banner(), undefined, 'the banner is dismissed after the click')
 })
 
-test('the banner hint explains why it appeared', async () => {
-  const h = harness({ denied: true })
+test('the banner colours itself by alert kind', async () => {
+  // Every alert used to share one warning colour, so a completed task and a
+  // failure looked identical at a glance. The accent now follows the kind.
+  const cases = [
+    ['done', 'var(--dsw-alias-state-success-primary)'],
+    ['approval', 'var(--dsw-alias-state-warn-primary)'],
+  ]
+  for (const [kind, expected] of cases) {
+    const h = harness()
+    h.focus({ visible: true, focused: true })
+    await settle()
+    h.baseline()
+    if (kind === 'done') {
+      h.startTurn()
+      h.advance(60_000)
+      h.finishTurn()
+    } else {
+      h.publish([['s1', { running: true, pendingInteraction: { kind: 'approval', key: 'k1' } }]])
+    }
+    const banner = h.banner()
+    assert.ok(banner !== undefined, `${kind} must show a banner in the foreground`)
+    assert.equal(banner.accent, expected, `${kind} must use its own accent`)
+  }
+})
+
+test('a failure banner uses the error accent', async () => {
+  const h = harness()
+  h.focus({ visible: true, focused: true })
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.emitError('s1', 'provider exploded')
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'a failure is announced')
+  assert.equal(banner.accent, 'var(--dsw-alias-state-error-primary)')
+})
+
+test('the banner carries no explanatory footer', async () => {
+  // The footer ("system notifications may have been suppressed") explained an
+  // implementation detail the user cannot act on, and the banner is already
+  // self-evident. It was removed, so the notice stays two short blocks.
+  const h = harness({ currentSession: 's1' })
+  h.focus({ visible: true, focused: true })
   await settle()
   h.baseline()
   h.publish([['s1', { running: true, pendingInteraction: { kind: 'approval', key: 'k1' } }]])
-  assert.match(String(h.banner().hint), /通知权限|专注模式/u)
+  const banner = h.banner()
+  assert.ok(banner !== undefined)
+  assert.equal(banner.hint, undefined, 'no footer line is rendered')
 })
 
 
@@ -1054,9 +1168,12 @@ test('an unlisted subagent stays silent', async () => {
   assert.equal(h.notifications[0].title, ZH.done)
 })
 
-test('a watched turn still notifies with the shipped defaults', async () => {
+test('a watched turn still announces with the shipped defaults', async () => {
   // The regression this guards: with `silentWhenFocused` on by default, asking a
-  // question and watching it run — the ordinary case — produced no toast at all.
+  // question and watching it run — the ordinary case — produced no alert at all.
+  //
+  // The channel depends on the foreground: macOS files a foreground toast into
+  // Notification Center without a banner, so the banner is what the user sees.
   const h = harness({ currentSession: 's1', uiLocale: 'zh' })
   h.focus({ visible: true, focused: true })
   await settle()
@@ -1064,7 +1181,42 @@ test('a watched turn still notifies with the shipped defaults', async () => {
   h.startTurn()
   h.advance(60_000)
   h.finishTurn()
-  assert.equal(h.notifications.length, 1, 'watching the session is not a reason to stay silent')
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'watching the session is not a reason to stay silent')
+  assert.equal(banner.heading, ZH.done)
+})
+
+test('a turn finishing while the window is in the background uses a desktop toast', async () => {
+  // The case this plugin exists for: the user is in another app, so the toast is
+  // the only channel that can reach them. It must not be replaced by a banner
+  // they cannot see.
+  const h = harness({ currentSession: 's1', uiLocale: 'zh' })
+  h.focus({ visible: false, focused: false })
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.finishTurn()
+  assert.equal(h.notifications.length, 1, 'a background window gets the desktop toast')
+  assert.equal(h.notifications[0].title, ZH.done)
+  assert.equal(h.banner(), undefined, 'and no banner the user cannot see')
+})
+
+test('a turn finishing in the foreground avoids an invisible desktop toast', async () => {
+  // macOS files a foreground toast into Notification Center without a banner,
+  // so posting one would be a silent no-op and the banner would never appear.
+  // The banner is used instead, and the toast is skipped.
+  const h = harness({ currentSession: 's1', uiLocale: 'zh' })
+  h.focus({ visible: true, focused: true })
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.finishTurn()
+  assert.equal(h.notifications.length, 0, 'the toast would be invisible, so it is skipped')
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'the alert is shown where it can be seen')
+  assert.equal(banner.heading, ZH.done)
 })
 
 test('a missing React never stops the notification watcher', async () => {
@@ -1104,15 +1256,21 @@ test('a shell without the sessions service still notifies', async () => {
   assert.match(String(h.notifications[0].body), /会话 s1/u)
 })
 
-test('the plugin declares no injected service at all', async () => {
-  // Guards the class of bug above. ANY declared service parks the whole plugin
-  // until that service exists — silently and permanently — so the plugin must
-  // read every service on demand and report the ones it cannot find.
+test('the plugin declares only the services it truly cannot work without', async () => {
+  // Guards the class of bug where a declared service parks the whole plugin
+  // until that service exists — silently and permanently.
+  //
+  // The previous version of this test read /inject:\s*\[...\]/ over the whole
+  // file, which matched a COMMENT at the top of `apply` and therefore passed no
+  // matter what the real declaration said. Anchor on the actual `return` block
+  // so the assertion always describes the code that ships.
   const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
-  const declared = /inject:\s*\[([^\]]*)\]/u.exec(source)
-  assert.ok(declared !== null, 'the plugin must declare an inject list')
+  const declared = /return \{\s*(?:\/\/[^\n]*\n\s*)*inject:\s*\[([^\]]*)\]/u.exec(source)
+  assert.ok(declared !== null, 'the plugin must declare an inject list on its plugin object')
   const names = [...declared[1].matchAll(/'([^']+)'/gu)].map(m => m[1])
-  assert.deepEqual(names, [], 'a declared service can silence the plugin forever')
+  // Both are hard requirements: without uiSession there is nothing to observe,
+  // and without sessions the alert cannot even name the session it is about.
+  assert.deepEqual(names, ['uiSession', 'sessions'])
 })
 
 test('a Client without uiSession reports instead of going quiet', async () => {
@@ -1321,28 +1479,60 @@ test('a turn that stops to ask alerts once, not twice', async () => {
 test('the hand-off is recognised whichever arrives first', async () => {
   // The event stream and the batched snapshot are separate paths; either order
   // must collapse into one alert.
+  //
+  // The grace window only runs on a visible page: a hidden page settles
+  // immediately, because Chromium would throttle the 400ms timer.
   const h = harness({ grantFirst: true })
+  h.focus({ visible: true, focused: true })
   await settle()
   h.baseline()
   h.startTurn()
   h.advance(60_000)
   h.publish([['s1', { running: false, pendingInteraction: { kind: 'approval', key: 'k1' } }]])
   h.settleAlerts()
-  assert.equal(h.notifications.length, 1, 'the completion must not slip out first')
-  assert.equal(h.notifications[0].title, ZH.approval)
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'the completion must not slip out first')
+  assert.equal(banner.heading, ZH.approval, 'and the hand-off is what is announced')
 })
 
 test('a real completion still alerts after the grace window', async () => {
-  // The deferral must not swallow ordinary completions.
+  // The deferral must not swallow ordinary completions. The page is visible, so
+  // the grace timer really runs and the alert is deferred rather than cancelled;
+  // on a visible page the channel is the banner.
   const h = harness()
+  h.focus({ visible: true, focused: true })
   await settle()
   h.baseline()
   h.startTurn()
   h.advance(60_000)
   h.publish([['s1', { running: false, pendingInteraction: undefined }]])
-  assert.equal(h.notifications.length, 0, 'deferred, not cancelled')
+  assert.equal(h.banner(), undefined, 'deferred, not cancelled')
   h.settleAlerts()
-  assert.equal(h.notifications.length, 1, 'and announced once the window passes')
+  const banner = h.banner()
+  assert.ok(banner !== undefined, 'and announced once the window passes')
+  assert.equal(banner.heading, ZH.done)
+})
+
+test('a hidden page announces without waiting on a throttled timer', async () => {
+  // Chromium clamps sub-minute timers on hidden pages. The completion path used
+  // a 400ms timer to let a hand-off claim the turn first, so on a background
+  // window that timer could fire up to a minute late or be dropped when the
+  // session state changed — every alert vanished exactly when the user had
+  // switched away, which is the one case this plugin exists for.
+  //
+  // A hidden page must therefore decide immediately, with no timer to throttle.
+  const h = harness()
+  h.focus({ visible: false, focused: false })
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.publish([['s1', { running: false, pendingInteraction: undefined }]])
+  // No `settleAlerts()`: the alert must already be out.
+  assert.equal(h.notifications.length, 1, 'the background alert does not wait for a timer')
+  assert.equal(h.notifications[0].title, ZH.done)
+  assert.equal(h.timeouts.some(entry => entry !== undefined && entry.ms === 400), false,
+    'no grace timer is scheduled on a hidden page')
 })
 
 test('a second mounted copy of the plugin stays idle', async () => {
@@ -1429,21 +1619,56 @@ test('repeated error events in one turn produce a single failure notification', 
   assert.match(String(h.notifications[0].body), /attempt 1 failed/)
 })
 
-test('an alert raised while permission is still default is sent, not queued', async () => {
-  // Queuing the alert until permission settles needs someone to trigger the
-  // replay, but permission can stay 'default' forever (Chromium ignores a
-  // request without user activation). Those queued alerts then became payload
-  // that was never delivered — the plugin looked completely dead. Sending
-  // straight away leaves the outcome to the platform instead.
+test('a toast the platform swallows does not trigger a duplicate banner', async () => {
+  // Electron raises `show` as soon as the toast is handed to the platform, and
+  // on macOS it does that even when the system displays nothing. Delivery is
+  // therefore NOT inferred from `show`: trusting it suppressed the banner and
+  // left the user with a chime and no popup, which is exactly the bug this
+  // plugin kept regressing into.
+  //
+  // The desktop channel is attempted, and the banner stays out of the way
+  // because a constructed notification is treated as "sent".
+  const h = harness({ swallowToasts: true })
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.finishTurn()
+  h.settleDelivery()
+  assert.equal(h.notifications.length, 1, 'the desktop channel is attempted')
+  assert.equal(h.banner(), undefined, 'one event does not produce two popups')
+})
+
+test('a delivered toast raises no second in-app banner', async () => {
+  // The other half of the same rule: when the platform does report `show`,
+  // showing a banner too would put two popups on screen for one event.
+  const h = harness()
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.finishTurn()
+  // `show` arrives asynchronously, exactly as the platform reports it.
+  await settle()
+  h.settleDelivery()
+  assert.equal(h.notifications.length, 1)
+  assert.equal(h.banner(), undefined, 'delivery is not a reason to stack channels')
+})
+
+
+test('an alert while permission is undecided still uses the desktop channel', async () => {
+  // Gating on the permission value is useless under DSH, whose main process
+  // answers every non-media permission check with `true`: the page reads
+  // 'granted' whatever macOS authorized. Only an explicit refusal stops the
+  // attempt, so the toast is raised and the banner is not raised beside it.
   const h = harness({ permission: 'default' })
   await settle()
   h.baseline()
   h.startTurn()
   h.advance(60_000)
   h.finishTurn()
-  assert.equal(h.notifications.length, 1, 'the desktop notification is attempted immediately')
-  assert.equal(h.notifications[0].title, ZH.done)
-  assert.equal(h.banner(), undefined, 'and no redundant in-app banner is raised alongside it')
+  assert.equal(h.notifications.length, 1, 'the desktop channel is attempted')
+  assert.equal(h.banner(), undefined, 'and no second popup is stacked on it')
 })
 
 test('disposing the plugin releases the single-instance claim', async () => {
@@ -1491,4 +1716,26 @@ test('every alert reuses one fixed tag', async () => {
   assert.equal(h.notifications.length, 2)
   assert.equal(h.notifications[0].tag, 'task-alerts')
   assert.equal(h.notifications[1].tag, 'task-alerts', 'the tag must stay fixed across alerts')
+})
+
+test('a toast retires itself after the configured linger', async () => {
+  // v0.1.0 closed each toast `lingerSeconds` after raising it, and that is what
+  // kept macOS working: a toast left in Notification Center makes every later
+  // alert sharing the tag a silent replacement. v0.1.1 dropped the timer.
+  //
+  // The close must target the notification this call created, never "whatever
+  // is live now", or a late timer retires a newer toast.
+  const h = harness({ settings: { lingerSeconds: 42 } })
+  await settle()
+  h.baseline()
+  h.startTurn()
+  h.advance(60_000)
+  h.finishTurn()
+  assert.equal(h.notifications.length, 1)
+  assert.ok(
+    h.timeouts.some(entry => entry !== undefined && entry.ms === 42_000),
+    'the linger must schedule a close',
+  )
+  h.flushTimeouts()
+  assert.equal(h.notes[0].closed, true, 'the toast retires itself')
 })

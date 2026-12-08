@@ -1,6 +1,6 @@
 {
   "name": "dsh-task-alerts",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Desktop notifications, an in-app banner and a chime for DeepSeek Harness when a long task finishes, fails, or waits for your input \u2014 with duration, wait escalation, quiet hours and per-session muting.",
   "keywords": [
     "dsh",
